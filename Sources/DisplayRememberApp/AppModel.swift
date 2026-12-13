@@ -13,6 +13,9 @@ private struct AppMessage {
     }
 }
 
+/// A user action's result stays until something newer concerns the user. System state is replaced freely.
+private enum ReportSource { case userAction, system }
+
 private final class RestoreEpoch: @unchecked Sendable {
     private let lock = NSLock()
     private var value: UInt64 = 0
@@ -32,6 +35,10 @@ final class AppModel: ObservableObject {
         didSet {
             restoreEpoch.invalidate()
             previous = nil
+            if selectedProfile != nil {
+                mayPreselectProfile = false
+                if message.key == Self.lostProfileKey { reportState(Self.connectedMessage(displays.count)) }
+            }
             preferences.selectedProfileName = selectedProfile?.lastPathComponent
             if selectedProfile == nil { autoRestore = false }
         }
@@ -61,6 +68,14 @@ final class AppModel: ObservableObject {
     private var previous: [DisplaySnapshot]?
     private var lastRestore = Date.distantPast
     private let restoreEpoch = RestoreEpoch()
+    private var messageSource = ReportSource.system
+    private var detailSource = ReportSource.system
+    private var pendingRefreshRetries: Int?
+    private var refreshRetry: DispatchWorkItem?
+    private var mayPreselectProfile = true
+    nonisolated static let refreshRetries = 5
+    private let makeService: () throws -> DisplayService
+    private let refreshRetryDelay: TimeInterval
     private let shouldLoadSavedProfiles: Bool
     private let interactive: Bool
     private let profileDirectoryOverride: URL?
@@ -72,11 +87,15 @@ final class AppModel: ObservableObject {
     }
 
     init(initialDisplays: [DisplaySnapshot]? = nil, interactive: Bool = true, loadSavedProfiles: Bool = true,
-         preferences: AppPreferences? = nil, loginItem: LoginItemController? = nil, profileDirectory: URL? = nil) {
+         preferences: AppPreferences? = nil, loginItem: LoginItemController? = nil, profileDirectory: URL? = nil,
+         refreshRetryDelay: TimeInterval = 1,
+         makeService: @escaping () throws -> DisplayService = { try DisplayService() }) {
         self.preferences = preferences ?? AppPreferences(defaults: interactive ? .standard : nil)
         self.loginItem = loginItem ?? LoginItemController(allowIntegration: interactive)
         self.interactive = interactive
         profileDirectoryOverride = profileDirectory
+        self.refreshRetryDelay = refreshRetryDelay
+        self.makeService = makeService
         shouldLoadSavedProfiles = loadSavedProfiles
         autoRestore = self.preferences.autoRestore
         reloadProfiles()
@@ -93,32 +112,56 @@ final class AppModel: ObservableObject {
             self?.scheduleTimer(interval: interval)
         }.store(in: &subscriptions)
         guard interactive else { return }
-        refresh()
+        // Reported as a follow-up so that a notice about a missing profile survives it.
+        refreshAutomatically(followsOperation: true)
         scheduleTimer()
         observers.append(NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.previous = nil; self?.refresh() }
+                Task { @MainActor in self?.refreshAutomatically() }
             })
         observers.append(NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.previous = nil; self?.refresh() }
+                Task { @MainActor in self?.refreshAutomatically() }
             })
         observers.append(NotificationCenter.default.addObserver(
             forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-                Task { @MainActor in self?.loginItem.refresh(); self?.refresh() }
+                Task { @MainActor in self?.loginItem.refresh(); self?.refreshAutomatically() }
             })
     }
 
     deinit {
         restoreEpoch.invalidate()
         timer?.invalidate()
+        refreshRetry?.cancel()
         for observer in observers {
             NSWorkspace.shared.notificationCenter.removeObserver(observer)
             NotificationCenter.default.removeObserver(observer)
         }
     }
 
-    func setStatus(_ key: String) { message = AppMessage(key) }
+    func setStatus(_ key: String) {
+        message = AppMessage(key)
+        messageSource = .userAction
+    }
+
+    private func report(_ message: AppMessage, detail: String, from source: ReportSource) {
+        self.message = message
+        self.detail = detail
+        messageSource = source
+        detailSource = source
+    }
+
+    /// Keeps the details of the user's last action unless there are new ones to show.
+    private func reportState(_ message: AppMessage, detail: String = "") {
+        self.message = message
+        messageSource = .system
+        guard !detail.isEmpty || detailSource == .system else { return }
+        self.detail = detail
+        detailSource = .system
+    }
+
+    private static let lostProfileKey = "The saved layout is no longer available. Choose a layout to enable auto-restore."
+    private static let failureKey = "Could not complete the operation. See operation details."
 
     private static func connectedMessage(_ count: Int) -> AppMessage {
         AppMessage(count == 1 ? "%d display connected" : "%d displays connected", count)
@@ -138,56 +181,111 @@ final class AppModel: ObservableObject {
 
     func reloadProfiles() {
         guard shouldLoadSavedProfiles else { return }
-        profiles = ((try? FileManager.default.contentsOfDirectory(at: profileDirectory,
-            includingPropertiesForKeys: nil)) ?? []).filter { $0.pathExtension == "json" }.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        // Listing by URL fails when the folder is a symlink and changes the URLs when a parent is one.
+        profiles = ((try? FileManager.default.contentsOfDirectory(atPath: profileDirectory.path)) ?? []).sorted()
+            .map { profileDirectory.appendingPathComponent($0) }.filter { $0.pathExtension == "json" }
         if let name = selectedProfile?.lastPathComponent ?? preferences.selectedProfileName {
             let selected = profiles.first { $0.lastPathComponent == name }
             if selected != selectedProfile { selectedProfile = selected }
             if selected == nil {
                 autoRestore = false
+                mayPreselectProfile = false
                 preferences.selectedProfileName = nil
-                message = AppMessage("The saved layout is no longer available. Choose a layout to enable auto-restore.")
+                setStatus(Self.lostProfileKey)
             }
-        } else if selectedProfile == nil {
+        } else if mayPreselectProfile {
             // Never resume restoration with a different profile just because it sorts first.
             autoRestore = false
             selectedProfile = profiles.first
         }
     }
 
-    private func perform(selectOnSuccess: URL? = nil, _ operation: @escaping (DisplayService) throws -> ([DisplaySnapshot], AppMessage, String)) {
+    private func finishOperation() {
+        busy = false
+        guard let retries = pendingRefreshRetries else { return }
+        pendingRefreshRetries = nil
+        refreshAutomatically(retries: retries, followsOperation: true)
+    }
+
+    private func perform(reportingAs source: ReportSource = .userAction, selectOnSuccess: URL? = nil, _ operation: @escaping (DisplayService) throws -> ([DisplaySnapshot], AppMessage, String)) {
         guard !busy else { return }
         busy = true
-        worker.async { [weak self] in
+        worker.async { [weak self, makeService] in
             do {
-                let result = try operation(DisplayService())
+                let result = try operation(makeService())
                 DispatchQueue.main.async {
                     guard let self else { return }
-                    self.displays = result.0
-                    if !result.0.contains(where: { $0.id == self.selectedID }) { self.selectedID = result.0.first?.id }
-                    self.message = result.1
-                    self.detail = result.2
-                    self.busy = false
-                    self.reloadProfiles()
+                    self.show(result.0)
+                    self.report(result.1, detail: result.2, from: source)
                     if let selectOnSuccess { self.selectedProfile = selectOnSuccess }
+                    self.reloadProfiles()
+                    self.finishOperation()
                 }
             } catch {
                 DispatchQueue.main.async {
-                    self?.message = AppMessage("Could not complete the operation. See operation details.")
-                    self?.error = "Could not complete the operation. See operation details."
-                    self?.detail = error.localizedDescription
-                    self?.busy = false
+                    self?.error = Self.failureKey
+                    self?.report(AppMessage(Self.failureKey), detail: error.localizedDescription, from: .userAction)
+                    self?.finishOperation()
                 }
             }
         }
     }
 
-    func refresh() {
+    private func show(_ current: [DisplaySnapshot]) {
+        displays = current
+        if !current.contains(where: { $0.id == selectedID }) { selectedID = current.first?.id }
+    }
+
+    /// Returns false when another operation is running. That operation then refreshes when it ends.
+    private func beginRefresh(retries: Int) -> Bool {
         restoreEpoch.invalidate()
         previous = nil
-        perform { service in
+        refreshRetry?.cancel()
+        refreshRetry = nil
+        if busy { pendingRefreshRetries = max(retries, pendingRefreshRetries ?? 0) }
+        return !busy
+    }
+
+    func refresh() {
+        guard beginRefresh(retries: Self.refreshRetries) else { return }
+        perform(reportingAs: .system) { service in
             let displays = try service.inventory()
             return (displays, Self.connectedMessage(displays.count), "")
+        }
+    }
+
+    /// Follows a system event instead of a user action. Displays can be unreadable for a moment while
+    /// they reconnect, so a failure is retried and never opens an alert. `followsOperation` means that
+    /// an operation has only just reported its result, which must survive the changes it caused.
+    func refreshAutomatically(retries: Int = AppModel.refreshRetries, followsOperation: Bool = false) {
+        guard beginRefresh(retries: retries) else { return }
+        busy = true
+        worker.async { [weak self, makeService] in
+            let result = Result { try makeService().inventory() }
+            DispatchQueue.main.async {
+                guard let self else { return }
+                switch result {
+                case .success(let current):
+                    if current != self.displays && !followsOperation {
+                        self.messageSource = .system
+                        self.detailSource = .system
+                    }
+                    self.show(current)
+                    if self.messageSource == .system { self.reportState(Self.connectedMessage(current.count)) }
+                    self.reloadProfiles()
+                case .failure where self.pendingRefreshRetries != nil:
+                    break
+                case .failure where retries > 0:
+                    let retry = DispatchWorkItem { [weak self] in
+                        self?.refreshAutomatically(retries: retries - 1, followsOperation: followsOperation)
+                    }
+                    self.refreshRetry = retry
+                    DispatchQueue.main.asyncAfter(deadline: .now() + self.refreshRetryDelay, execute: retry)
+                case .failure(let error):
+                    self.reportState(AppMessage(Self.failureKey), detail: error.localizedDescription)
+                }
+                self.finishOperation()
+            }
         }
     }
 
@@ -209,7 +307,12 @@ final class AppModel: ObservableObject {
         panel.allowedContentTypes = [.json]
         panel.allowsMultipleSelection = false
         guard panel.runModal() == .OK, let source = panel.url else { return }
-        let destination = profileDirectory.appendingPathComponent(source.lastPathComponent)
+        importProfile(from: source)
+    }
+
+    func importProfile(from source: URL) {
+        // The panel also offers names such as Desk.JSON, but only .json files count as profiles.
+        let destination = profileDirectory.appendingPathComponent(source.deletingPathExtension().lastPathComponent + ".json")
         perform(selectOnSuccess: destination) { service in
             let profile = try ProfileStorage.read(source)
             _ = try ProfileMatcher.arguments(profile: profile, displays: service.inventory())
@@ -258,16 +361,17 @@ final class AppModel: ObservableObject {
         }
     }
 
-    private func checkAutomatically() {
+    func checkAutomatically() {
         guard autoRestore, !busy, let url = selectedProfile else { return }
+        guard FileManager.default.fileExists(atPath: url.path) else { return reloadProfiles() }
         busy = true
         let previousSnapshot = previous
         let canRestore = Date().timeIntervalSince(lastRestore) >= 30
         let epoch = restoreEpoch
         let generation = epoch.current()
-        worker.async { [weak self] in
+        worker.async { [weak self, makeService] in
             do {
-                let service = try DisplayService()
+                let service = try makeService()
                 let profile = try ProfileStorage.read(url)
                 let current = try service.inventory()
                 _ = try ProfileMatcher.arguments(profile: profile, displays: current)
@@ -280,26 +384,25 @@ final class AppModel: ObservableObject {
                 let final = shouldRestore ? try service.inventory() : current
                 DispatchQueue.main.async {
                     guard epoch.isCurrent(generation) else {
-                        self?.busy = false
-                        self?.refresh()
+                        self?.pendingRefreshRetries = Self.refreshRetries
+                        self?.finishOperation()
                         return
                     }
                     self?.previous = final
                     self?.displays = final
-                    self?.setStatus(shouldRestore ? "Saved layout restored automatically" : matches ? "Your saved layout is in place" : "Waiting for displays to settle")
-                    self?.busy = false
+                    self?.reportState(AppMessage(shouldRestore ? "Saved layout restored automatically" : matches ? "Your saved layout is in place" : "Waiting for displays to settle"))
+                    self?.finishOperation()
                 }
             } catch {
                 DispatchQueue.main.async {
                     guard epoch.isCurrent(generation) else {
-                        self?.busy = false
-                        self?.refresh()
+                        self?.pendingRefreshRetries = Self.refreshRetries
+                        self?.finishOperation()
                         return
                     }
                     self?.previous = nil
-                    self?.setStatus("Auto-restore is waiting. See operation details.")
-                    self?.detail = error.localizedDescription
-                    self?.busy = false
+                    self?.reportState(AppMessage("Auto-restore is waiting. See operation details."), detail: error.localizedDescription)
+                    self?.finishOperation()
                 }
             }
         }
