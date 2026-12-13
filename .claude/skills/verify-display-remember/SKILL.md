@@ -20,7 +20,7 @@ $V run restore-layout
 
 `$V launch` makes a debug build, which replaces `dist/Display Remember.app`. Pass an app path to skip the build, for example `$V launch "/Applications/Display Remember.app"`. It prints `ready pid=N` once the app has listed the displays.
 
-One instance runs per checkout. Windows open on the user's screen and may take focus.
+One instance runs per checkout. Windows open on the user's screen and may take focus. While any app is full screen, macOS hides every menu bar item, so the recipes that use the menu fail.
 
 ## Doctor
 
