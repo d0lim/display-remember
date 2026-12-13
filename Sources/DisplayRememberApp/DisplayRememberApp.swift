@@ -64,11 +64,7 @@ struct DisplayRememberApp: App {
     }
 
     var body: some Scene {
-        Settings {
-            SettingsView(model: model)
-                .environment(\.locale, model.locale)
-                .onAppear { NSApp.activate(ignoringOtherApps: true) }
-        }
+        // SwiftUI presents the first scene at launch, so Settings must not come first.
         MenuBarExtra("Display Remember", systemImage: "display.2") {
             Text(model.status)
             Button(l10n.text("Refresh Displays")) { model.refresh() }
@@ -84,6 +80,11 @@ struct DisplayRememberApp: App {
             }
             AppSettingsButton(localizer: l10n, iconOnly: false)
             Button(l10n.text("Quit")) { NSApp.terminate(nil) }
+        }
+        Settings {
+            SettingsView(model: model)
+                .environment(\.locale, model.locale)
+                .onAppear { NSApp.activate(ignoringOtherApps: true) }
         }
     }
 }
