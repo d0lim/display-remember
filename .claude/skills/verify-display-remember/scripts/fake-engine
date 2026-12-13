@@ -1,0 +1,68 @@
+#!/usr/bin/python3 -I
+"""Stand-in for the bundled displayplacer helper. Never touches a real display.
+
+`list` prints the simulated state. An apply command may only move displays; anything
+else this file does not model exits 64, so a run fails instead of passing falsely.
+"""
+import json
+import os
+import re
+import sys
+import time
+
+STATE_DIR = "@STATE_DIR@"  # `verify launch` fills this in.
+STATE = os.path.join(STATE_DIR, "displays.txt")
+FIELDS = {"res": "Resolution", "hz": "Hertz", "color_depth": "Color Depth",
+          "scaling": "Scaling", "degree": "Rotation", "enabled": "Enabled"}
+
+
+def reject(reason):
+    sys.stderr.write("fake-engine: %s\n" % reason)
+    sys.exit(64)
+
+
+def field(block, name):
+    found = re.search(r"^%s: (\S+)" % re.escape(name), block, re.M)
+    return found and found[1]
+
+
+args = sys.argv[1:]
+with open(os.path.join(STATE_DIR, "engine-calls.jsonl"), "a") as log:
+    log.write(json.dumps({"time": round(time.time(), 2), "args": args}) + "\n")
+with open(STATE) as source:
+    text = source.read()
+fault = os.path.join(STATE_DIR, "fault")
+kind, amount = open(fault).read().split() if os.path.exists(fault) else ("", "0")
+if kind == "delay":
+    time.sleep(float(amount))
+if args == ["list"]:
+    if kind == "fail" and int(amount) > 0:
+        with open(fault, "w") as target:
+            target.write("fail %d" % (int(amount) - 1))
+        reject("injected failure")
+    sys.stdout.write(text)
+    sys.exit(0)
+if not args:
+    reject("no arguments")
+
+blocks = re.split(r"(?=^Persistent screen id: )", text, flags=re.M)
+for arg in args:
+    options = dict(part.split(":", 1) for part in arg.split(" ") if ":" in part)
+    matches = [n for n, b in enumerate(blocks)
+               if options.get("id") in (field(b, "Contextual screen id"), field(b, "Persistent screen id"))]
+    if len(matches) != 1:
+        reject("cannot model display selection in %r" % arg)
+    block = blocks[matches[0]]
+    for key, value in options.items():
+        if key in ("id", "origin"):
+            continue
+        if key not in FIELDS or field(block, FIELDS[key]) != value:
+            reject("cannot model %s:%s" % (key, value))
+    if not re.fullmatch(r"\(-?\d+,-?\d+\)", options.get("origin", "")):
+        reject("missing origin in %r" % arg)
+    main = " - main display" if options["origin"] == "(0,0)" else ""
+    blocks[matches[0]] = re.sub(r"^Origin: .*$", "Origin: " + options["origin"] + main, block, flags=re.M)
+
+with open(STATE + ".new", "w") as target:
+    target.write("".join(blocks))
+os.replace(STATE + ".new", STATE)

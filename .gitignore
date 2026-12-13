@@ -19,7 +19,8 @@ profiles/
 work/
 tmp/
 .codex/
-.claude/
+.claude/*
+!.claude/skills/
 .re0/
 AGENTS.md
 CLAUDE.md
