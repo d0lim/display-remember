@@ -14,6 +14,8 @@ scripts/build-app.sh debug
 
 The app bundle is written to `dist/Display Remember.app`. The bundled CLI is at `dist/Display Remember.app/Contents/MacOS/display-remember`.
 
+To check a change in the running app without touching your displays, follow [the verification skill](.claude/skills/verify-display-remember/SKILL.md). It drives an isolated copy of the app against simulated displays.
+
 Add regression tests for changes to parsing, identity matching, profile validation, restoration, and process handling. Use fixtures and fake processes for automated tests. Preserve argument-array execution, timeouts, and refusal to guess between ambiguous monitors.
 
 ## Hardware checks

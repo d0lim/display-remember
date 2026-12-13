@@ -1,0 +1,238 @@
+#!/bin/bash
+# Drives an isolated copy of Display Remember. Run with no arguments for usage.
+set -euo pipefail
+
+SCRIPTS=$(cd -- "$(dirname -- "$0")" && pwd -P)
+PROJECT=$(cd -- "$SCRIPTS/../../../.." && pwd -P)
+ID=$(printf %s "$PROJECT" | cksum | cut -d' ' -f1)
+# Not TMPDIR: it is behind a symlink, which breaks URL comparisons that work in a real home.
+RUN=$HOME/Library/Caches/display-remember-verify-$ID
+OUT=$PROJECT/dist/verify
+DOMAIN=dev.d0lim.display-remember.verify.$ID
+APP="$RUN/Display Remember.app"
+EXE="$APP/Contents/MacOS/DisplayRemember"
+PROFILES="$RUN/home/Library/Application Support/display-remember/Profiles"
+AX=$OUT/bin/ax
+
+die() { printf 'verify: %s\n' "$1" >&2; exit "${2:-1}"; }
+
+ax() {
+    if [ ! -x "$AX" ] || [ "$SCRIPTS/ax.swift" -nt "$AX" ]; then
+        mkdir -p "$OUT/bin"
+        xcrun swiftc "$SCRIPTS/ax.swift" -o "$AX"
+    fi
+    "$AX" "$@"
+}
+
+alive() {
+    [ -s "$RUN/pid" ] && [ "$(ps -o comm= -p "$(cat "$RUN/pid")" 2>/dev/null)" = "$EXE" ]
+}
+
+need_run() { alive || die 'no running instance. Run `verify launch`.'; }
+
+ISOLATED=(env "CFFIXED_USER_HOME=$RUN/home" "DISPLAY_REMEMBER_ENGINE=$RUN/fake-engine")
+
+real_displays() { "$APP/Contents/Helpers/displayplacer" list; }
+
+source_id() {
+    cd "$PROJECT"
+    { git rev-parse HEAD; git diff HEAD -- Sources Vendor scripts Package.swift
+      git ls-files -z --others --exclude-standard -- Sources Vendor | xargs -0 cat; } | shasum | cut -c1-12
+}
+
+stop() {
+    if alive; then
+        PID=$(cat "$RUN/pid")
+        kill "$PID"
+        for _ in $(seq 50); do alive || break; sleep 0.1; done
+        if alive; then kill -9 "$PID"; fi
+    fi
+    rm -rf "$RUN"
+    defaults delete "$DOMAIN" >/dev/null 2>&1 || true
+    rm -f "$HOME/Library/Preferences/$DOMAIN.plist"
+}
+
+launch() {
+    if alive; then die "already running as pid $(cat "$RUN/pid"). Run \`verify cleanup\` first."; fi
+    stop
+    local source=${1:-}
+    if [ -z "$source" ]; then
+        mkdir -p "$OUT"
+        "$PROJECT/scripts/build-app.sh" debug >"$OUT/build.log" 2>&1 || die "build failed. See $OUT/build.log"
+        source="$PROJECT/dist/Display Remember.app"
+    fi
+    mkdir -p "$RUN/home" "$PROFILES"
+    ditto --noextattr --norsrc "$source" "$APP"
+    plutil -replace CFBundleIdentifier -string "$DOMAIN" "$APP/Contents/Info.plist"
+    codesign --force --sign - "$APP" 2>/dev/null
+    sed "s|@STATE_DIR@|$RUN|" "$SCRIPTS/fake-engine" >"$RUN/fake-engine"
+    chmod +x "$RUN/fake-engine"
+    real_displays >"$RUN/real-displays.txt"
+    cp "$RUN/real-displays.txt" "$RUN/displays.txt"
+    : >"$RUN/engine-calls.jsonl"
+    if [ $# -eq 0 ]; then source_id >"$RUN/source-id"; fi
+    defaults write "$DOMAIN" displayRemember.language en
+    start
+}
+
+start() {
+    # A function call here would record the pid of a subshell, not of the app.
+    "${ISOLATED[@]}" "$EXE" >"$RUN/app.log" 2>&1 </dev/null &
+    echo $! >"$RUN/pid"
+    disown
+    sleep 0.5
+    need_run
+    ax "$(cat "$RUN/pid")" wait "${1:- connected}" 20 || die "the app did not become ready. See $RUN/app.log"
+    echo "ready pid=$(cat "$RUN/pid")"
+}
+
+doctor() {
+    local bad=0
+    check() { if [ "$2" = ok ]; then echo "ok    $1"; else echo "FAIL  $1: $2"; bad=1; fi; }
+    check permissions "$(ax trusted >"$OUT/permissions.txt" && ! grep -q false "$OUT/permissions.txt" && echo ok || echo "$(cat "$OUT/permissions.txt"). Grant both to the app that hosts this agent, then restart it")"
+    check instance "$(alive && echo ok || echo 'not running. Run `verify launch`')"
+    if alive; then
+        check bundle-id "$([ "$(plutil -extract CFBundleIdentifier raw "$APP/Contents/Info.plist")" = "$DOMAIN" ] && echo ok || echo 'not the isolated copy')"
+        check fake-engine "$(grep -q '"list"' "$RUN/engine-calls.jsonl" && echo ok || echo 'the app never called it')"
+        check real-displays "$(real_displays | cmp -s - "$RUN/real-displays.txt" && echo ok || echo 'changed since launch. Find out what changed them before you continue')"
+        if [ -f "$RUN/source-id" ]; then
+            check build "$([ "$(cat "$RUN/source-id")" = "$(source_id)" ] && echo ok || echo 'older than the source. Relaunch')"
+        fi
+    fi
+    return $bad
+}
+
+drift() {
+    python3 -I - "$RUN/displays.txt" <<'PY'
+import os, re, sys
+path = sys.argv[1]
+text = open(path).read()
+new, count = re.subn(r"^Origin: \((-?\d+),(-?\d+)\)$",
+                     lambda m: "Origin: (%s,%d)" % (m[1], int(m[2]) + 100), text, flags=re.M)
+if not count:
+    sys.exit("verify: drift needs a second connected display")
+open(path + ".new", "w").write(new)
+os.replace(path + ".new", path)
+print("moved %d simulated display(s) by 100 points" % count)
+PY
+}
+
+redact() {
+    "${ISOLATED[@]}" "$APP/Contents/MacOS/display-remember" scan >"$RUN/scan.json"
+    python3 -I -c '
+import json, sys
+secrets = {}
+for n, d in enumerate(json.load(open(sys.argv[1])), 1):
+    i = d["identity"]
+    secrets[d["uuid"]] = "<uuid-%d>" % n
+    for v in (i.get("edidSHA256"), i.get("serialText"), str(i.get("serialNumber") or "")):
+        if v and len(v) > 3:
+            for s in (v, v[-6:], v[-5:]):
+                secrets.setdefault(s, "<id-%d>" % n)
+# Bash traces can split a multibyte character.
+sys.stdin.reconfigure(encoding="utf-8", errors="replace")
+sys.stdout.reconfigure(encoding="utf-8")
+text = sys.stdin.read()
+for s in sorted(secrets, key=len, reverse=True):
+    text = text.replace(s, secrets[s])
+sys.stdout.write(text.replace(sys.argv[2], "~"))' "$RUN/scan.json" "$HOME"
+}
+
+capture() {
+    local dir=$OUT/evidence/$1 pid n=0 id title
+    pid=$(cat "$RUN/pid")
+    rm -rf "$dir"
+    mkdir -p "$dir"
+    ax "$pid" tree | redact >"$dir/ui.txt"
+    redact <"$RUN/engine-calls.jsonl" >"$dir/engine-calls.jsonl"
+    defaults read "$DOMAIN" | grep displayRemember >"$dir/preferences.txt" || true
+    for profile in "$PROFILES"/*.json; do
+        [ -e "$profile" ] || continue
+        redact <"$profile" >"$dir/profile-$(basename "$profile")"
+    done
+    while read -r id title; do
+        n=$((n + 1))
+        screencapture -x -o -l "$id" "$dir/window-$n.png"
+    done < <(ax "$pid" windows)
+    echo "$dir"
+}
+
+run() {
+    local feature=${1:?usage: verify run FEATURE [APP]} status=0
+    local recipe=$SCRIPTS/../features/$feature.md
+    [ -f "$recipe" ] || die "no feature file: $recipe" 2
+    launch "${@:2}"
+    sed -n '/^```bash$/,/^```$/{/^```/d;p;}' "$recipe" |
+        PATH="$SCRIPTS:$PATH" bash -xeuo pipefail >"$RUN/run.log" 2>&1 || status=$?
+    capture "$feature" >/dev/null || status=1
+    redact <"$RUN/run.log" >"$OUT/evidence/$feature/run.log"
+    doctor || status=1
+    stop
+    if [ $status -eq 0 ]; then echo "PASS $feature"; else echo "FAIL $feature"; fi
+    echo "evidence: $OUT/evidence/$feature"
+    return $status
+}
+
+command=${1:-help}
+[ $# -eq 0 ] || shift
+case $command in
+launch) launch "$@" ;;
+run) run "$@" ;;
+doctor) mkdir -p "$OUT"; doctor ;;
+ui)
+    need_run
+    case "$*" in *'Launch at login'*|*'로그인 시 실행'*) die 'refused: this registers a real login item' 2 ;; esac
+    ax "$(cat "$RUN/pid")" "$@" ;;
+cli) need_run; "${ISOLATED[@]}" "$APP/Contents/MacOS/display-remember" "$@" ;;
+drift) need_run; drift ;;
+fault)
+    need_run
+    case ${1:-} in
+    fail|delay) echo "$1 ${2:?usage: verify fault fail COUNT, or verify fault delay SECONDS}" >"$RUN/fault" ;;
+    none) rm -f "$RUN/fault" ;;
+    *) die 'usage: verify fault fail COUNT | delay SECONDS | none' 2 ;;
+    esac ;;
+restart)
+    need_run
+    kill "$(cat "$RUN/pid")"
+    for _ in $(seq 50); do alive || break; sleep 0.1; done
+    start "$@" ;;
+applied) need_run; { grep -v '"args": \["list"\]' "$RUN/engine-calls.jsonl" || true; } | wc -l | tr -d ' ' ;;
+reads) need_run; grep -c '"args": \["list"\]' "$RUN/engine-calls.jsonl" || true ;;
+prefs) need_run; defaults read "$DOMAIN" "displayRemember.$1" ;;
+profiles) need_run; echo "$PROFILES" ;;
+capture) need_run; capture "${1:?usage: verify capture NAME}" ;;
+cleanup)
+    if [ -s "$RUN/real-displays.txt" ] && ! real_displays | cmp -s - "$RUN/real-displays.txt"; then
+        echo 'verify: WARNING: the real displays changed since launch' >&2
+    fi
+    stop
+    echo "cleaned up. Evidence stays in $OUT/evidence" ;;
+*)
+    cat <<'USAGE'
+verify run FEATURE [APP]     launch, run the recipe in features/FEATURE.md, capture, clean up
+verify launch [APP]          build (or take APP), isolate, start, wait until ready
+verify doctor                read-only health check
+verify ui [-w WINDOW] ...    limit a command to one window title, or to "menu"
+verify ui tree               every element as: ROLE "name" value="..."
+verify ui press ROLE NAME    press one element, for example AXButton "Refresh"
+verify ui value ROLE NAME    print its value
+verify ui fill NAME TEXT     type into a text field
+verify ui choose NAME ITEM   pick an item from a pop-up button
+verify ui wait TEXT [SEC]    wait for visible text
+verify ui policy             regular (Dock icon) or accessory (no Dock icon)
+verify cli ARGS              run the bundled CLI against the simulated displays
+verify drift                 move the simulated secondary displays
+verify applied               count the apply commands sent to the fake engine
+verify reads                 count the display inventory reads
+verify fault fail COUNT      make the next COUNT inventory reads fail
+verify fault delay SECONDS   slow down every engine call. Use `verify fault none` to stop
+verify ui hide | activate    hide the app, or bring it to the front
+verify restart [TEXT]        quit and reopen the app with its data, wait for TEXT
+verify prefs KEY             read one persisted preference, for example autoRestore
+verify profiles              print the isolated profile folder
+verify capture NAME          save redacted text evidence and window screenshots
+verify cleanup               stop the instance and delete its state, keep evidence
+USAGE
+    [ "$command" = help ] || exit 2 ;;
+esac
