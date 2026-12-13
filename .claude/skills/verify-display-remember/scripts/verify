@@ -93,6 +93,7 @@ doctor() {
     check instance "$(alive && echo ok || echo 'not running. Run `verify launch`')"
     if alive; then
         check bundle-id "$([ "$(plutil -extract CFBundleIdentifier raw "$APP/Contents/Info.plist")" = "$DOMAIN" ] && echo ok || echo 'not the isolated copy')"
+        check menu-bar "$(ax "$(cat "$RUN/pid")" menubar 2>&1 && echo ok)"
         check fake-engine "$(grep -q '"list"' "$RUN/engine-calls.jsonl" && echo ok || echo 'the app never called it')"
         check real-displays "$(real_displays | cmp -s - "$RUN/real-displays.txt" && echo ok || echo 'changed since launch. Find out what changed them before you continue')"
         if [ -f "$RUN/source-id" ]; then

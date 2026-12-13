@@ -95,6 +95,8 @@ func snapshot() -> [Node] {
     return nodes
 }
 
+let hiddenMenuBar = "The menu bar is hidden, probably because an app is full screen. Leave full screen and retry."
+
 func find(_ role: String, _ name: String, timeout: TimeInterval = 10) -> Node {
     let deadline = Date().addingTimeInterval(timeout)
     var last = "not found"
@@ -104,6 +106,7 @@ func find(_ role: String, _ name: String, timeout: TimeInterval = 10) -> Node {
         last = matches.isEmpty ? "not found" : matches.count > 1 ? "ambiguous (\(matches.count) matches)" : "disabled"
         Thread.sleep(forTimeInterval: 0.2)
     } while Date() < deadline
+    if scope == "menu", attribute(application, "AXExtrasMenuBar") == nil { fail(hiddenMenuBar, 4) }
     fail("\(role) \"\(name)\": \(last)")
 }
 
@@ -117,6 +120,8 @@ func press(_ node: Node) {
 }
 
 switch (command, rest.count) {
+case ("menubar", 0):
+    guard attribute(application, "AXExtrasMenuBar") != nil else { fail(hiddenMenuBar, 4) }
 case ("tree", 0):
     snapshot().forEach { print($0.line) }
 case ("press", 2):
