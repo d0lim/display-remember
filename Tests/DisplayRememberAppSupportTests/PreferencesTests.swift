@@ -20,8 +20,10 @@ final class PreferencesTests: XCTestCase {
         XCTAssertEqual(preferences.language, .system)
         XCTAssertEqual(preferences.pollingInterval, 5)
         XCTAssertFalse(preferences.autoRestore)
+        XCTAssertFalse(preferences.switchLayouts)
         XCTAssertTrue(preferences.hideDockIcon)
         XCTAssertNil(preferences.selectedProfileName)
+        XCTAssertEqual(preferences.recentProfileNames, [])
         XCTAssertNil(defaults.object(forKey: AppPreferences.Keys.selectedProfileName))
     }
 
@@ -76,6 +78,7 @@ final class PreferencesTests: XCTestCase {
         preferences.language = .korean
         preferences.pollingInterval = 30
         preferences.autoRestore = true
+        preferences.switchLayouts = true
         preferences.selectedProfileName = "Desk.json"
         XCTAssertEqual(defaults.string(forKey: AppPreferences.Keys.language), "ko")
         XCTAssertEqual(defaults.double(forKey: AppPreferences.Keys.pollingInterval), 30)
@@ -87,6 +90,7 @@ final class PreferencesTests: XCTestCase {
         XCTAssertEqual(restored.language, .korean)
         XCTAssertEqual(restored.pollingInterval, 30)
         XCTAssertTrue(restored.autoRestore)
+        XCTAssertTrue(restored.switchLayouts)
         XCTAssertEqual(restored.selectedProfileName, "Desk.json")
     }
 
@@ -97,10 +101,12 @@ final class PreferencesTests: XCTestCase {
         defaults.set("unsupported-language", forKey: AppPreferences.Keys.language)
         defaults.set(7, forKey: AppPreferences.Keys.pollingInterval)
         defaults.set("yes", forKey: AppPreferences.Keys.autoRestore)
+        defaults.set(1, forKey: AppPreferences.Keys.switchLayouts)
         let preferences = AppPreferences(defaults: defaults)
         XCTAssertEqual(preferences.language, .system)
         XCTAssertEqual(preferences.pollingInterval, 5)
         XCTAssertFalse(preferences.autoRestore)
+        XCTAssertFalse(preferences.switchLayouts)
         XCTAssertEqual(defaults.string(forKey: AppPreferences.Keys.language), "system")
         XCTAssertEqual(defaults.double(forKey: AppPreferences.Keys.pollingInterval), 5)
         XCTAssertFalse(defaults.bool(forKey: AppPreferences.Keys.autoRestore))
@@ -175,6 +181,30 @@ final class PreferencesTests: XCTestCase {
         preferences.selectedProfileName = "Desk.json"
         preferences.selectedProfileName = nil
         XCTAssertNil(defaults.object(forKey: AppPreferences.Keys.selectedProfileName))
+    }
+
+    @MainActor
+    func testRecentProfilesKeepTheOrderOfSelectionWithoutDuplicatesAcrossInstances() async throws {
+        let (defaults, suite) = try isolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = AppPreferences(defaults: defaults)
+        for name in ["Desk.json", "Solo.json", "Office.json", "Desk.json", nil, "../Other.json"] {
+            preferences.selectedProfileName = name
+        }
+        XCTAssertEqual(preferences.recentProfileNames, ["Desk.json", "Office.json", "Solo.json"])
+        XCTAssertEqual(AppPreferences(defaults: defaults).recentProfileNames, ["Desk.json", "Office.json", "Solo.json"])
+    }
+
+    @MainActor
+    func testInvalidStoredRecentProfilesAreDropped() async throws {
+        let (defaults, suite) = try isolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(["Desk.json", "../Desk.json", 7, "Desk", "Solo.json"], forKey: AppPreferences.Keys.recentProfileNames)
+        XCTAssertEqual(AppPreferences(defaults: defaults).recentProfileNames, ["Desk.json", "Solo.json"])
+        for invalid: Any in ["Desk.json", 7, ["Desk.json": true]] {
+            defaults.set(invalid, forKey: AppPreferences.Keys.recentProfileNames)
+            XCTAssertEqual(AppPreferences(defaults: defaults).recentProfileNames, [])
+        }
     }
 
     @MainActor

@@ -30,13 +30,16 @@ Homebrew is an installation option, not a runtime dependency. The app bundles it
 
 Monitor settings and the layout diagram in the app are read-only. Restoring a saved layout changes the display configuration. Automatic restoration is off by default; turn it off before changing your layout, then save the new layout before enabling it again.
 
-The app remembers your selected profile and automatic restoration choice across launches. If the selected profile disappears, automatic restoration is disabled; another profile is never silently used in its place. Closing the main window keeps the app running in the menu bar. Quitting stops monitoring.
+If you turn displays on and off, save one layout for each combination of displays you use. Then turn on **Switch layouts with your displays** in Settings. The app selects the layout saved for the displays that remain and restores it.
+
+The app remembers your selected profile and automatic restoration choice across launches. If the file of the selected profile disappears, automatic restoration is disabled and no other profile replaces it. Closing the main window keeps the app running in the menu bar. Quitting stops monitoring.
 
 ### App settings
 
 - **Language:** follow the system language, use English, or use Korean (한국어). Changes appear immediately. Other system languages fall back to English. CLI output and technical diagnostics remain in English.
 - **Hide Dock icon:** on by default. The app stays available in the menu bar, including while its main window is open. Changes apply immediately and persist across launches; turn this off to show the Dock icon.
 - **Launch at login:** off by default. When enabled, the app starts in the menu bar after you log in, without opening its main window. macOS manages the login item; if approval is needed, Settings links to the system Login Items panel.
+- **Switch layouts with your displays:** off by default. It works while automatic restoration is on. When the selected layout does not fit the connected displays, the app selects a saved layout that does. If several fit, it uses the one you chose last. If you never chose any of them, it waits for you to choose. The menu bar menu shows the selected layout.
 - **Check interval:** 2, 5, 10, 30, or 60 seconds; the default is 5. Polling runs only while automatic restoration is enabled. Wake and display-change events also refresh the inventory. Restoration waits for two stable polling observations and keeps a 30-second cooldown between attempts, so the interval is not a guaranteed restoration deadline.
 
 App preferences are separate from display configuration, which remains in macOS System Settings. Opening **Displays Settings** also saves automatic restoration as off until you explicitly enable it again. The standalone CLI `watch` command keeps its own five-second interval.
@@ -77,7 +80,7 @@ Raw displayplacer configuration commands apply immediately without `--execute`. 
 ## Matching and compatibility
 
 - Profiles match manufacturer and product identifiers with a usable text serial, numeric serial, or validated EDID hash. A unique built-in display can use a built-in fallback.
-- Every saved display must have exactly one match. Missing, additional, or ambiguous displays prevent automatic restoration; identical metadata cannot identify two otherwise indistinguishable monitors.
+- Every saved display must have exactly one match. A layout with missing, additional, or ambiguous displays is never restored. Automatic restoration then waits, unless **Switch layouts with your displays** finds another saved layout that matches. Identical metadata cannot identify two otherwise indistinguishable monitors.
 - CoreDisplay and the bundled engine use private macOS APIs. OS updates can affect compatibility. Intel Macs, DisplayLink, KVMs, and different docks need separate hardware validation.
 - Available modes and disabled-display behavior depend on macOS and the hardware. If a disabled display disappears from the OS inventory, restoration waits for it to return.
 - Applying a layout involves multiple system calls and can partially succeed. There is no automatic rollback.
