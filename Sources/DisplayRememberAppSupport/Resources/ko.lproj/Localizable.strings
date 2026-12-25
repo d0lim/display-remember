@@ -3,6 +3,7 @@
 "Open Displays Settings" = "디스플레이 설정 열기";
 "Restore Saved Layout" = "저장한 배치 복원";
 "Auto-restore" = "자동 복원";
+"Layout: %@" = "배치: %@";
 "Show Window" = "창 표시";
 "Quit" = "종료";
 "Desk" = "책상";
@@ -44,6 +45,7 @@
 "Restore Layout" = "배치 복원";
 "Restore after reconnect or wake" = "재연결·절전 복귀 후 자동 복원";
 "Keeps the selected layout in place while the app is running." = "앱이 실행 중일 때 선택한 배치를 유지합니다.";
+"Keeps the layout that matches your connected displays in place while the app is running." = "앱이 실행 중일 때 연결된 모니터에 맞는 배치를 유지합니다.";
 "Import" = "가져오기";
 "Import a saved JSON layout" = "저장된 JSON 배치를 가져옵니다";
 "Open the saved layouts folder" = "저장한 배치 폴더 열기";
@@ -81,6 +83,8 @@
 "Open Login Items Settings" = "로그인 항목 설정 열기";
 "General" = "일반";
 "Uses the selected saved layout. Choose a layout in the main window." = "선택한 배치를 사용합니다. 메인 창에서 저장한 배치를 선택하세요.";
+"Switch layouts with your displays" = "연결된 모니터에 맞춰 배치 전환";
+"Uses the layout saved for the connected displays. If several match, uses the one you chose last." = "연결된 모니터 조합에 저장한 배치를 사용합니다. 여러 개면 마지막에 선택한 배치를 사용합니다.";
 "Check interval" = "확인 간격";
 "%d seconds (default)" = "%d초 (기본값)";
 "%d seconds" = "%d초";
@@ -102,6 +106,7 @@
 "Make your changes in System Settings, then save the layout here. Auto-restore is off." = "시스템 설정에서 변경한 뒤 여기서 배치를 저장하세요. 자동 복원이 꺼졌습니다.";
 "Could not open Displays settings. Open Apple menu → System Settings → Displays. Auto-restore is off." = "디스플레이 설정을 열지 못했습니다. Apple 메뉴 → 시스템 설정 → 디스플레이를 여세요. 자동 복원이 꺼졌습니다.";
 "Saved layout restored automatically" = "저장한 배치를 자동으로 복원했습니다";
+"Switched to “%@”" = "“%@” 배치로 전환했습니다";
 "Your saved layout is in place" = "저장한 배치가 유지되고 있습니다";
 "Waiting for displays to settle" = "모니터 연결이 안정되기를 기다리는 중";
 "Auto-restore is waiting. See operation details." = "자동 복원이 대기 중입니다. 작업 세부 정보를 확인하세요.";

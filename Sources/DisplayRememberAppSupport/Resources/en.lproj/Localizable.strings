@@ -3,6 +3,7 @@
 "Open Displays Settings" = "Open Displays Settings";
 "Restore Saved Layout" = "Restore Saved Layout";
 "Auto-restore" = "Auto-restore";
+"Layout: %@" = "Layout: %@";
 "Show Window" = "Show Window";
 "Quit" = "Quit";
 "Desk" = "Desk";
@@ -44,6 +45,7 @@
 "Restore Layout" = "Restore Layout";
 "Restore after reconnect or wake" = "Restore after reconnect or wake";
 "Keeps the selected layout in place while the app is running." = "Keeps the selected layout in place while the app is running.";
+"Keeps the layout that matches your connected displays in place while the app is running." = "Keeps the layout that matches your connected displays in place while the app is running.";
 "Import" = "Import";
 "Import a saved JSON layout" = "Import a saved JSON layout";
 "Open the saved layouts folder" = "Open the saved layouts folder";
@@ -81,6 +83,8 @@
 "Open Login Items Settings" = "Open Login Items Settings";
 "General" = "General";
 "Uses the selected saved layout. Choose a layout in the main window." = "Uses the selected saved layout. Choose a layout in the main window.";
+"Switch layouts with your displays" = "Switch layouts with your displays";
+"Uses the layout saved for the connected displays. If several match, uses the one you chose last." = "Uses the layout saved for the connected displays. If several match, uses the one you chose last.";
 "Check interval" = "Check interval";
 "%d seconds (default)" = "%d seconds (default)";
 "%d seconds" = "%d seconds";
@@ -102,6 +106,7 @@
 "Make your changes in System Settings, then save the layout here. Auto-restore is off." = "Make your changes in System Settings, then save the layout here. Auto-restore is off.";
 "Could not open Displays settings. Open Apple menu → System Settings → Displays. Auto-restore is off." = "Could not open Displays settings. Open Apple menu → System Settings → Displays. Auto-restore is off.";
 "Saved layout restored automatically" = "Saved layout restored automatically";
+"Switched to “%@”" = "Switched to “%@”";
 "Your saved layout is in place" = "Your saved layout is in place";
 "Waiting for displays to settle" = "Waiting for displays to settle";
 "Auto-restore is waiting. See operation details." = "Auto-restore is waiting. See operation details.";

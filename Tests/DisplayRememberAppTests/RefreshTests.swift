@@ -59,8 +59,9 @@ final class RefreshTests: XCTestCase {
     }
 
     @MainActor
-    private func makeModel(_ inventory: FakeInventory, preferences: AppPreferences? = nil) throws -> AppModel {
-        let engine = try DisplayPlacerEngine(executableURL: URL(fileURLWithPath: "/usr/bin/false"))
+    private func makeModel(_ inventory: FakeInventory, preferences: AppPreferences? = nil,
+                           engine: URL = URL(fileURLWithPath: "/usr/bin/false")) throws -> AppModel {
+        let engine = try DisplayPlacerEngine(executableURL: engine)
         let preferences = preferences ?? AppPreferences(defaults: nil)
         preferences.language = .english
         return AppModel(interactive: false, preferences: preferences, profileDirectory: directory,
@@ -297,5 +298,144 @@ final class RefreshTests: XCTestCase {
         XCTAssertEqual(model.status, "The saved layout is no longer available. Choose a layout to enable auto-restore.")
         model.selectedProfile = model.profiles.first
         XCTAssertEqual(model.status, "1 display connected")
+    }
+
+    @MainActor
+    private func save(_ name: String, in model: AppModel) async throws {
+        model.save(name: name)
+        try await wait("\(name) is saved") { !model.busy }
+        XCTAssertEqual(model.selectedProfile?.lastPathComponent, name + ".json")
+    }
+
+    @MainActor
+    private func check(_ model: AppModel) async throws {
+        model.checkAutomatically()
+        try await wait("the check ends") { !model.busy }
+    }
+
+    /// Writes a layout file that the user has never selected.
+    @MainActor
+    private func addUnselected(_ name: String, _ displays: [DisplaySnapshot], to model: AppModel) throws {
+        try ProfileStorage.write(ProfileBuilder.capture(name: name, displays: displays),
+                                 to: directory.appendingPathComponent(name + ".json"))
+        model.reloadProfiles()
+    }
+
+    /// "Desk" sorts before "Home Desk", so choosing by name instead of by last use fails the callers.
+    @MainActor
+    private func makeModelWithTwoDeskLayoutsAndSolo(_ inventory: FakeInventory) async throws -> AppModel {
+        let model = try makeModel(inventory)
+        inventory.set(display(x: 1920))
+        try await save("Desk", in: model)
+        try await save("Home Desk", in: model)
+        inventory.set(display())
+        try await save("Solo", in: model)
+        model.preferences.switchLayouts = true
+        model.autoRestore = true
+        return model
+    }
+
+    @MainActor
+    func testUnpluggingAndReconnectingSwitchesToTheLayoutLastUsedForThoseDisplays() async throws {
+        let inventory = FakeInventory(display())
+        let model = try await makeModelWithTwoDeskLayoutsAndSolo(inventory)
+        for lastUsed in ["Home Desk", "Desk"] {
+            model.selectedProfile = model.profiles.first { $0.lastPathComponent == lastUsed + ".json" }
+            inventory.set(display())
+            try await check(model)
+            XCTAssertEqual(model.selectedProfile?.lastPathComponent, "Solo.json")
+            XCTAssertEqual(model.status, "Switched to “Solo”")
+            inventory.set(display(x: 1920))
+            try await check(model)
+            XCTAssertEqual(model.selectedProfile?.lastPathComponent, lastUsed + ".json")
+            XCTAssertEqual(model.status, "Switched to “\(lastUsed)”")
+        }
+        XCTAssertTrue(model.autoRestore)
+        try await check(model)
+        XCTAssertEqual(model.status, "Your saved layout is in place")
+    }
+
+    @MainActor
+    func testRelaunchedModelRemembersTheLayoutLastUsedForTheDisplays() async throws {
+        let inventory = FakeInventory(display())
+        let preferences = try await makeModelWithTwoDeskLayoutsAndSolo(inventory).preferences
+        let relaunched = try makeModel(inventory, preferences: preferences)
+        inventory.set(display(x: 1920))
+        try await check(relaunched)
+        XCTAssertEqual(relaunched.selectedProfile?.lastPathComponent, "Home Desk.json")
+    }
+
+    @MainActor
+    func testSwitchedLayoutIsRestoredOnTheNextUnchangedCheck() async throws {
+        let log = directory.appendingPathComponent("engine-arguments")
+        let engine = directory.appendingPathComponent("engine")
+        try "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '\(log.path)'\n".write(to: engine, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: engine.path)
+        let inventory = FakeInventory(display(x: 1920))
+        let model = try makeModel(inventory, engine: engine)
+        try await save("Desk", in: model)
+        var rotated = display()
+        rotated[0].settings.rotation = 90
+        try addUnselected("Solo", rotated, to: model)
+        model.preferences.switchLayouts = true
+        model.autoRestore = true
+
+        inventory.set(display())
+        try await check(model)
+        XCTAssertEqual(model.selectedProfile?.lastPathComponent, "Solo.json")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: log.path))
+
+        model.checkAutomatically()
+        try await wait("the engine runs") { FileManager.default.fileExists(atPath: log.path) }
+        inventory.set(rotated)
+        try await wait("the restore ends") { !model.busy }
+        XCTAssertEqual(model.status, "Saved layout restored automatically")
+        let arguments = try String(contentsOf: log, encoding: .utf8).split(separator: "\n")
+        XCTAssertEqual(arguments.count, 1)
+        XCTAssertTrue(arguments[0].hasPrefix("id:1 ") && arguments[0].contains(" degree:90 "), String(arguments[0]))
+    }
+
+    @MainActor
+    func testLayoutStaysSelectedWhenSwitchingIsOff() async throws {
+        let inventory = FakeInventory(display(x: 1920))
+        let model = try makeModel(inventory)
+        try await save("Desk", in: model)
+        try addUnselected("Solo", display(), to: model)
+        model.autoRestore = true
+        inventory.set(display())
+        try await check(model)
+        XCTAssertEqual(model.selectedProfile?.lastPathComponent, "Desk.json")
+        XCTAssertEqual(model.status, "Auto-restore is waiting. See operation details.")
+    }
+
+    @MainActor
+    func testSeveralMatchingLayoutsThatWereNeverSelectedAreNotGuessed() async throws {
+        let inventory = FakeInventory(display(x: 1920))
+        let model = try makeModel(inventory)
+        try await save("Desk", in: model)
+        try addUnselected("Left", display(), to: model)
+        try addUnselected("Right", display(), to: model)
+        model.preferences.switchLayouts = true
+        model.autoRestore = true
+        inventory.set(display())
+        try await check(model)
+        XCTAssertEqual(model.selectedProfile?.lastPathComponent, "Desk.json")
+        XCTAssertTrue(model.autoRestore)
+        XCTAssertEqual(model.status, "Auto-restore is waiting. See operation details.")
+        XCTAssertTrue(model.detail.contains("Left") && model.detail.contains("Right"), model.detail)
+    }
+
+    @MainActor
+    func testUnreadableSelectedLayoutIsNeverReplaced() async throws {
+        let inventory = FakeInventory(display())
+        let model = try makeModel(inventory)
+        try await save("Desk", in: model)
+        try addUnselected("Solo", display(), to: model)
+        try Data("{".utf8).write(to: directory.appendingPathComponent("Desk.json"))
+        model.preferences.switchLayouts = true
+        model.autoRestore = true
+        try await check(model)
+        XCTAssertEqual(model.selectedProfile?.lastPathComponent, "Desk.json")
+        XCTAssertEqual(model.status, "Auto-restore is waiting. See operation details.")
     }
 }

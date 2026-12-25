@@ -111,6 +111,10 @@ final class AppModel: ObservableObject {
             self?.previous = nil
             self?.scheduleTimer(interval: interval)
         }.store(in: &subscriptions)
+        self.preferences.$switchLayouts.dropFirst().removeDuplicates().sink { [weak self] _ in
+            self?.restoreEpoch.invalidate()
+            self?.previous = nil
+        }.store(in: &subscriptions)
         guard interactive else { return }
         // Reported as a follow-up so that a notice about a missing profile survives it.
         refreshAutomatically(followsOperation: true)
@@ -361,10 +365,34 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Returns nil when the profile matches the connected displays, and throws when nothing can stand in for it.
+    private nonisolated static func replacement(for profile: DisplayProfile, displays: [DisplaySnapshot],
+                                                among alternatives: [URL], recentNames: [String]) throws -> URL? {
+        do {
+            _ = try ProfileMatcher.arguments(profile: profile, displays: displays)
+            return nil
+        } catch {
+            let matching = alternatives.filter {
+                (try? ProfileMatcher.arguments(profile: ProfileStorage.read($0), displays: displays)) != nil
+            }
+            for name in recentNames {
+                if let recent = matching.first(where: { $0.lastPathComponent == name }) { return recent }
+            }
+            guard matching.count > 1 else {
+                if let only = matching.first { return only }
+                throw error
+            }
+            let names = matching.map { $0.deletingPathExtension().lastPathComponent }.joined(separator: ", ")
+            throw DisplayRememberError("Several saved layouts match the connected displays: \(names). Choose one in the main window.")
+        }
+    }
+
     func checkAutomatically() {
         guard autoRestore, !busy, let url = selectedProfile else { return }
         guard FileManager.default.fileExists(atPath: url.path) else { return reloadProfiles() }
         busy = true
+        let alternatives = preferences.switchLayouts ? profiles.filter { $0 != url } : []
+        let recentNames = preferences.recentProfileNames
         let previousSnapshot = previous
         let canRestore = Date().timeIntervalSince(lastRestore) >= 30
         let epoch = restoreEpoch
@@ -374,9 +402,10 @@ final class AppModel: ObservableObject {
                 let service = try makeService()
                 let profile = try ProfileStorage.read(url)
                 let current = try service.inventory()
-                _ = try ProfileMatcher.arguments(profile: profile, displays: current)
-                let matches = try ProfileMatcher.matches(profile: profile, displays: current)
-                let shouldRestore = !matches && current == previousSnapshot && canRestore
+                let replacement = try Self.replacement(for: profile, displays: current,
+                                                       among: alternatives, recentNames: recentNames)
+                let drifted = try replacement == nil && !ProfileMatcher.matches(profile: profile, displays: current)
+                let shouldRestore = drifted && current == previousSnapshot && canRestore
                 if shouldRestore {
                     DispatchQueue.main.async { self?.lastRestore = Date() }
                     try service.apply(profile, shouldProceed: { epoch.isCurrent(generation) })
@@ -388,9 +417,14 @@ final class AppModel: ObservableObject {
                         self?.finishOperation()
                         return
                     }
+                    if let replacement { self?.selectedProfile = replacement }
                     self?.previous = final
                     self?.displays = final
-                    self?.reportState(AppMessage(shouldRestore ? "Saved layout restored automatically" : matches ? "Your saved layout is in place" : "Waiting for displays to settle"))
+                    if let replacement {
+                        self?.reportState(AppMessage("Switched to “%@”", replacement.deletingPathExtension().lastPathComponent))
+                    } else {
+                        self?.reportState(AppMessage(shouldRestore ? "Saved layout restored automatically" : drifted ? "Waiting for displays to settle" : "Your saved layout is in place"))
+                    }
                     self?.finishOperation()
                 }
             } catch {

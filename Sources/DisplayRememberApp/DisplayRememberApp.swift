@@ -67,6 +67,9 @@ struct DisplayRememberApp: App {
         // SwiftUI presents the first scene at launch, so Settings must not come first.
         MenuBarExtra("Display Remember", systemImage: "display.2") {
             Text(model.status)
+            if let profile = model.selectedProfile {
+                Text(l10n.text("Layout: %@", profile.deletingPathExtension().lastPathComponent))
+            }
             Button(l10n.text("Refresh Displays")) { model.refresh() }
             Button(l10n.text("Open Displays Settings")) { model.openDisplaySettings() }
                 .disabled(model.busy)
@@ -389,7 +392,9 @@ private struct RememberLayoutCard: View {
                     Toggle(l10n.text("Restore after reconnect or wake"), isOn: $model.autoRestore)
                         .toggleStyle(.switch)
                         .disabled(model.selectedProfile == nil)
-                    Text(l10n.text("Keeps the selected layout in place while the app is running."))
+                    Text(l10n.text(model.preferences.switchLayouts
+                        ? "Keeps the layout that matches your connected displays in place while the app is running."
+                        : "Keeps the selected layout in place while the app is running."))
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }

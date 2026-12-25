@@ -18,8 +18,10 @@ public final class AppPreferences: ObservableObject {
         static let language = "displayRemember.language"
         static let pollingInterval = "displayRemember.pollingInterval"
         static let autoRestore = "displayRemember.autoRestore"
+        static let switchLayouts = "displayRemember.switchLayouts"
         static let hideDockIcon = "displayRemember.hideDockIcon"
         static let selectedProfileName = "displayRemember.selectedProfileName"
+        static let recentProfileNames = "displayRemember.recentProfileNames"
     }
 
     @Published public var language: AppLanguage {
@@ -38,6 +40,10 @@ public final class AppPreferences: ObservableObject {
         didSet { defaults?.set(autoRestore, forKey: Keys.autoRestore) }
     }
 
+    @Published public var switchLayouts: Bool {
+        didSet { defaults?.set(switchLayouts, forKey: Keys.switchLayouts) }
+    }
+
     @Published public var hideDockIcon: Bool {
         didSet { defaults?.set(hideDockIcon, forKey: Keys.hideDockIcon) }
     }
@@ -47,7 +53,15 @@ public final class AppPreferences: ObservableObject {
             let normalized = Self.validProfileName(selectedProfileName)
             if selectedProfileName != normalized { selectedProfileName = normalized }
             persistProfileName()
+            if let name = selectedProfileName {
+                recentProfileNames = [name] + recentProfileNames.filter { $0 != name }
+            }
         }
+    }
+
+    /// Most recently selected first. Can name profiles whose files are gone.
+    public private(set) var recentProfileNames: [String] {
+        didSet { defaults?.set(recentProfileNames, forKey: Keys.recentProfileNames) }
     }
 
     private let defaults: UserDefaults?
@@ -62,26 +76,27 @@ public final class AppPreferences: ObservableObject {
         } else {
             pollingInterval = 5
         }
-        if let number = defaults?.object(forKey: Keys.autoRestore) as? NSNumber,
-           CFGetTypeID(number) == CFBooleanGetTypeID() {
-            autoRestore = number.boolValue
-        } else {
-            autoRestore = false
-        }
-        if let number = defaults?.object(forKey: Keys.hideDockIcon) as? NSNumber,
-           CFGetTypeID(number) == CFBooleanGetTypeID() {
-            hideDockIcon = number.boolValue
-        } else {
-            hideDockIcon = true
-        }
+        autoRestore = Self.storedBool(defaults, Keys.autoRestore) ?? false
+        switchLayouts = Self.storedBool(defaults, Keys.switchLayouts) ?? false
+        hideDockIcon = Self.storedBool(defaults, Keys.hideDockIcon) ?? true
         selectedProfileName = Self.validProfileName(defaults?.string(forKey: Keys.selectedProfileName))
+        recentProfileNames = (defaults?.array(forKey: Keys.recentProfileNames) ?? [])
+            .compactMap { Self.validProfileName($0 as? String) }
 
         // Repair invalid persisted values as well as exposing safe values in memory.
         defaults?.set(language.rawValue, forKey: Keys.language)
         defaults?.set(pollingInterval, forKey: Keys.pollingInterval)
         defaults?.set(autoRestore, forKey: Keys.autoRestore)
+        defaults?.set(switchLayouts, forKey: Keys.switchLayouts)
         defaults?.set(hideDockIcon, forKey: Keys.hideDockIcon)
+        defaults?.set(recentProfileNames, forKey: Keys.recentProfileNames)
         persistProfileName()
+    }
+
+    private static func storedBool(_ defaults: UserDefaults?, _ key: String) -> Bool? {
+        guard let number = defaults?.object(forKey: key) as? NSNumber,
+              CFGetTypeID(number) == CFBooleanGetTypeID() else { return nil }
+        return number.boolValue
     }
 
     private static func validInterval(_ value: Double) -> Double {

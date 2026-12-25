@@ -69,6 +69,9 @@ struct SettingsView: View {
                     .disabled(model.selectedProfile == nil)
                 Text(l10n.text("Uses the selected saved layout. Choose a layout in the main window."))
                     .font(.caption).foregroundStyle(.secondary)
+                Toggle(l10n.text("Switch layouts with your displays"), isOn: $preferences.switchLayouts)
+                Text(l10n.text("Uses the layout saved for the connected displays. If several match, uses the one you chose last."))
+                    .font(.caption).foregroundStyle(.secondary)
                 Picker(l10n.text("Check interval"), selection: $preferences.pollingInterval) {
                     ForEach(AppPreferences.pollingIntervals, id: \.self) { interval in
                         Text(l10n.text(interval == 5 ? "%d seconds (default)" : "%d seconds", Int(interval)))
@@ -92,7 +95,7 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .frame(minWidth: 500, idealWidth: 560, minHeight: 540, idealHeight: 620)
+        .frame(minWidth: 500, idealWidth: 560, minHeight: 580, idealHeight: 660)
         .environment(\.locale, model.locale)
         .onAppear { loginItem.refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
