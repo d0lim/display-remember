@@ -5,6 +5,7 @@ Each file describes one feature from the user's side and holds its recipe. `veri
 - [save-layout](save-layout.md) covers saving, duplicate names, and blank names.
 - [restore-layout](restore-layout.md) covers preview and restore from the window and the menu bar.
 - [auto-restore](auto-restore.md) covers turning it on, a drift, and turning it off. It takes about a minute.
+- [switch-layouts](switch-layouts.md) covers switching to the saved layout that matches the connected displays.
 - [settings](settings.md) covers language, Dock icon, and check interval.
 - [window-lifecycle](window-lifecycle.md) covers launch, close, and reopen.
 - [recovery](recovery.md) covers refreshes that overlap or fail, deleted profiles, and a linked profile folder.
