@@ -366,11 +366,80 @@ final class RefreshTests: XCTestCase {
     }
 
     @MainActor
-    func testSwitchedLayoutIsRestoredOnTheNextUnchangedCheck() async throws {
+    func testUpgradeFromAVersionWithoutRecentLayoutsReturnsToTheSelectedLayout() async throws {
+        let suite = "display-remember.app-tests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("Home Desk.json", forKey: "displayRemember.selectedProfileName")
+        defaults.set(true, forKey: "displayRemember.autoRestore")
+        for (name, displays) in [("Desk", display(x: 1920)), ("Home Desk", display(x: 1920)), ("Solo", display())] {
+            try ProfileStorage.write(ProfileBuilder.capture(name: name, displays: displays),
+                                     to: directory.appendingPathComponent(name + ".json"))
+        }
+        let inventory = FakeInventory(display())
+        let model = try makeModel(inventory, preferences: AppPreferences(defaults: defaults))
+        model.preferences.switchLayouts = true
+        try await check(model)
+        XCTAssertEqual(model.selectedProfile?.lastPathComponent, "Solo.json")
+        inventory.set(display(x: 1920))
+        try await check(model)
+        XCTAssertEqual(model.selectedProfile?.lastPathComponent, "Home Desk.json")
+    }
+
+    @MainActor
+    func testChangesByTheUserDuringACheckPreventTheSwitch() async throws {
+        let inventory = FakeInventory(display())
+        let model = try await makeModelWithTwoDeskLayoutsAndSolo(inventory)
+        let desk = model.profiles.first { $0.lastPathComponent == "Desk.json" }
+        let homeDesk = model.profiles.first { $0.lastPathComponent == "Home Desk.json" }
+        model.selectedProfile = desk
+        for (change, expected) in [({ model.selectedProfile = homeDesk }, homeDesk),
+                                   ({ model.preferences.switchLayouts = false }, homeDesk)] {
+            let hold = inventory.holdNextRead()
+            model.checkAutomatically()
+            change()
+            hold.signal()
+            try await wait("the check ends") { !model.busy }
+            XCTAssertEqual(model.selectedProfile, expected)
+        }
+    }
+
+    /// Returns an engine that only records its arguments, and the file it records them in.
+    private func makeRecordingEngine() throws -> (engine: URL, log: URL) {
         let log = directory.appendingPathComponent("engine-arguments")
         let engine = directory.appendingPathComponent("engine")
         try "#!/bin/sh\nprintf '%s\\n' \"$@\" >> '\(log.path)'\n".write(to: engine, atomically: true, encoding: .utf8)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: engine.path)
+        return (engine, log)
+    }
+
+    @MainActor
+    func testRestoreCancelledByADisplayChangeDoesNotDelayTheNextOne() async throws {
+        let (engine, log) = try makeRecordingEngine()
+        let inventory = FakeInventory(display(x: 1920))
+        let model = try makeModel(inventory, engine: engine)
+        try await save("Desk", in: model)
+        model.autoRestore = true
+        inventory.set(display(x: -1920))
+        try await check(model)
+        let hold = inventory.holdNextRead()
+        model.checkAutomatically()
+        model.refreshAutomatically()
+        hold.signal()
+        try await wait("the cancelled restore ends") { !model.busy }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: log.path))
+
+        try await check(model)
+        model.checkAutomatically()
+        try await wait("the engine runs") { FileManager.default.fileExists(atPath: log.path) }
+        inventory.set(display(x: 1920))
+        try await wait("the restore ends") { !model.busy }
+        XCTAssertEqual(model.status, "Saved layout restored automatically")
+    }
+
+    @MainActor
+    func testSwitchedLayoutIsRestoredOnTheNextUnchangedCheck() async throws {
+        let (engine, log) = try makeRecordingEngine()
         let inventory = FakeInventory(display(x: 1920))
         let model = try makeModel(inventory, engine: engine)
         try await save("Desk", in: model)
