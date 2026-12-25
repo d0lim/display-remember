@@ -407,8 +407,11 @@ final class AppModel: ObservableObject {
                 let drifted = try replacement == nil && !ProfileMatcher.matches(profile: profile, displays: current)
                 let shouldRestore = drifted && current == previousSnapshot && canRestore
                 if shouldRestore {
-                    DispatchQueue.main.async { self?.lastRestore = Date() }
-                    try service.apply(profile, shouldProceed: { epoch.isCurrent(generation) })
+                    try service.apply(profile, shouldProceed: {
+                        guard epoch.isCurrent(generation) else { return false }
+                        DispatchQueue.main.async { self?.lastRestore = Date() }
+                        return true
+                    })
                 }
                 let final = shouldRestore ? try service.inventory() : current
                 DispatchQueue.main.async {
